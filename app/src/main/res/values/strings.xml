@@ -1,0 +1,68 @@
+<resources>
+    <string name="app_name">HN Reader</string>
+
+    <string name="tab_stories">Stories</string>
+    <string name="tab_search">Search</string>
+    <string name="tab_saved">Saved</string>
+
+    <string name="feed_top">Top</string>
+    <string name="feed_new">New</string>
+    <string name="feed_best">Best</string>
+    <string name="feed_ask">Ask</string>
+    <string name="feed_show">Show</string>
+    <string name="title_top">Top stories</string>
+    <string name="title_new">New stories</string>
+    <string name="title_best">Best stories</string>
+    <string name="title_ask">Ask HN</string>
+    <string name="title_show">Show HN</string>
+
+    <plurals name="points"><item quantity="one">%d point</item><item quantity="other">%d points</item></plurals>
+    <plurals name="comments"><item quantity="one">%d comment</item><item quantity="other">%d comments</item></plurals>
+    <plurals name="more_replies"><item quantity="one">%d more reply</item><item quantity="other">%d more replies</item></plurals>
+    <plurals name="hidden_replies"><item quantity="one">%d hidden reply</item><item quantity="other">%d hidden replies</item></plurals>
+    <plurals name="found"><item quantity="one">%d story</item><item quantity="other">%d stories</item></plurals>
+    <string name="found_many">More than %d stories</string>
+
+    <string name="back">Back</string>
+    <string name="refresh">Refresh</string>
+    <string name="share">Share</string>
+    <string name="save">Save</string>
+    <string name="unsave">Remove from saved</string>
+    <string name="clear">Clear</string>
+    <string name="read_on">Read on %s</string>
+    <string name="no_comments">No comments yet</string>
+    <string name="replies_to">Replies to %s</string>
+    <string name="reply_by">Comment by %s</string>
+    <string name="op">OP</string>
+    <string name="op_long">Posted the story</string>
+    <string name="deleted">Deleted comment</string>
+    <string name="deleted_story">Deleted story</string>
+    <string name="fold">Fold</string>
+    <string name="unfold">Unfold</string>
+    <string name="previous_conversation">Previous conversation</string>
+    <string name="next_conversation">Next conversation</string>
+    <string name="fold_all">Fold all</string>
+    <string name="open_all">Open all</string>
+
+    <string name="search_hint">Title, site or author</string>
+    <string name="most_discussed">Most discussed today</string>
+    <string name="none_found">No stories found</string>
+    <string name="none_found_about">Try a shorter word, a site or an author.</string>
+    <string name="none_saved">Nothing saved yet</string>
+    <string name="none_saved_about">Tap the bookmark on a story to keep it here.</string>
+    <string name="none_here">No stories here</string>
+    <string name="none_here_about">Check again in a little while.</string>
+
+    <string name="stories_failed">Couldn’t load the stories</string>
+    <string name="comments_failed">Couldn’t load the comments</string>
+    <string name="search_failed">Couldn’t search</string>
+    <string name="failed_about">Check your internet connection.</string>
+    <string name="try_again">Try again</string>
+    <string name="refresh_failed">Couldn’t refresh. Check your internet connection.</string>
+    <string name="no_browser">There’s no browser on this phone to open the link.</string>
+
+    <string name="theme">Theme</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+</resources>
