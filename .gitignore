@@ -1,0 +1,13 @@
+/*
+!/app/
+/app/*
+!/app/src/
+!/app/build.gradle.kts
+!/app/proguard-rules.pro
+!/build.gradle.kts
+!/settings.gradle.kts
+!/gradle.properties
+!/LICENSE
+!/README.md
+!/SECURITY.md
+!/.gitignore
