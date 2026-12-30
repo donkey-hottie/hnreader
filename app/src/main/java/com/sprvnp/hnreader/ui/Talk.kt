@@ -115,7 +115,7 @@ private const val COMMENTS = 1
 @Composable
 fun TalkScreen(screen: Screen, store: Store, nav: Nav) {
     val state = remember(screen.talk) { store.talk(screen.talk) }
-    LaunchedEffect(state) { state.start() }
+    LaunchedEffect(state, store.visits) { state.start() }
     val talk = state.talk
     val story = state.story
     val replyTo = remember(talk, screen.reply) { if (screen.reply == 0L) null else talk?.roots?.firstNotNullOfOrNull { it.find(screen.reply) } }
@@ -188,7 +188,7 @@ fun TalkScreen(screen: Screen, store: Store, nav: Nav) {
         Column(Modifier.widthIn(max = PAGE_WIDTH).fillMaxSize()) {
             TalkBar(title, list, story, screen.reply, store, nav, ready)
             val pull = rememberPullToRefreshState()
-            val refreshing = source.loading && ready
+            val refreshing = source.refreshing && ready
             PullToRefreshBox(
                 refreshing, { source.refresh() }, Modifier.fillMaxSize().clipToBounds(), pull,
                 indicator = { PullToRefreshDefaults.LoadingIndicator(pull, refreshing, Modifier.align(Alignment.TopCenter)) },
@@ -201,7 +201,7 @@ fun TalkScreen(screen: Screen, store: Store, nav: Nav) {
                     item("story") { StoryHead(title, story, talk?.text.orEmpty(), now, whole = screen.reply == 0L && talk?.single != true, ready) }
                     if (!ready) item("wait") {
                         if (source.failed) Nothing(AppIcons.Offline, stringResource(R.string.comments_failed), stringResource(R.string.failed_about), again = { source.refresh() })
-                        else Loading()
+                        else if (!source.looking) Loading()
                     }
                     items(lines, key = { it.comment.id }) { line ->
                         CommentRow(

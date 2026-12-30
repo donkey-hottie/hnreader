@@ -25,6 +25,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -40,20 +41,21 @@ class Store(private val app: Application) {
         .callTimeout(25, TimeUnit.SECONDS)
         .build()
     private val hn = Hn(::fetch)
+    private val cache = Cache(File(app.cacheDir, "posts-1")).also { scope.launch { it.tidy() } }
 
     val refreshFailed = Channel<Unit>(Channel.CONFLATED)
 
-    private val feeds = Feed.entries.associateWith { FeedState(it, hn, scope, refreshFailed) }
+    private val feeds = Feed.entries.associateWith { FeedState(it, hn, scope, refreshFailed, cache) }
     fun feed(feed: Feed): FeedState = feeds.getValue(feed)
 
-    val search = SearchState(hn, scope)
+    val search = SearchState(hn, scope, cache)
 
     private val talks = object : LinkedHashMap<Long, TalkState>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: Map.Entry<Long, TalkState>) = size > 12
     }
 
     fun talk(id: Long, known: Story? = null): TalkState =
-        talks.getOrPut(id) { TalkState(id, known ?: saved.find { it.id == id }, hn, scope, refreshFailed) }
+        talks.getOrPut(id) { TalkState(id, known ?: saved.find { it.id == id }, hn, scope, refreshFailed, cache) }
 
     var visits by mutableIntStateOf(0)
 
@@ -114,79 +116,174 @@ class Store(private val app: Application) {
             }
         })
     }
-
 }
 
-class FeedState(private val feed: Feed, private val hn: Hn, private val scope: CoroutineScope, private val refreshFailed: Channel<Unit>) {
+private const val FRESH = 10 * 60_000L
+
+class FeedState(
+    private val feed: Feed,
+    private val hn: Hn,
+    private val scope: CoroutineScope,
+    private val refreshFailed: Channel<Unit>,
+    private val cache: Cache,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
     var stories by mutableStateOf<List<Story>>(emptyList()); private set
     var loaded by mutableStateOf(false); private set
+    var looking by mutableStateOf(true); private set
     var loading by mutableStateOf(false); private set
+    var refreshing by mutableStateOf(false); private set
     var failed by mutableStateOf(false); private set
     var moreFailed by mutableStateOf(false); private set
     var version by mutableIntStateOf(0); private set
     var hasMore by mutableStateOf(false); private set
 
+    private val name = "feed-${feed.path}"
     private var ids = emptyList<Long>()
-    private var next = 0
+    private val asked = HashSet<Long>()
     private var more: Job? = null
+    private var starting = false
+    private var at = 0L
 
-    fun start() { if (!loaded) refresh() }
+    fun start() {
+        if (starting) return
+        starting = true
+        scope.launch {
+            if (!loaded) {
+                val kept = cache.get(name, Pack::feed)
+                if (!loaded && kept != null) {
+                    ids = kept.value.ids
+                    stories = kept.value.stories
+                    asked += stories.map { it.id }
+                    hasMore = ids.any { it !in asked }
+                    at = kept.at
+                    loaded = true
+                }
+                looking = false
+            }
+            starting = false
+            if (!loaded || clock() - at > FRESH) refresh(quiet = loaded)
+        }
+    }
 
-    fun refresh() {
+    fun refresh(quiet: Boolean = false) {
+        if (!quiet) {
+            refreshing = true
+            more?.cancel()
+        }
         if (loading) return
         loading = true
         failed = false
-        more?.cancel()
         scope.launch {
             try {
                 val all = hn.ids(feed)
-                val first = hn.stories(all.take(PAGE))
+                val shown = stories.mapTo(HashSet()) { it.id }
+                val wanted = if (quiet) (all.take(PAGE) + all.filter { it in shown }).distinct().take(QUIET) else all.take(PAGE)
+                val got = hn.stories(wanted)
                 ids = all
-                next = PAGE
-                stories = first
-                hasMore = next < ids.size
+                at = clock()
+                if (refreshing || !loaded) {
+                    more?.cancel()
+                    asked.clear()
+                    asked += wanted
+                    stories = got.filter { it.id in all.take(PAGE) }
+                    asked.retainAll(all.take(PAGE).toSet())
+                    version++
+                } else {
+                    asked += wanted
+                    stories = ranked(got + stories.filter { it.id !in wanted })
+                }
+                hasMore = ids.any { it !in asked }
                 moreFailed = false
                 loaded = true
-                version++
+                remember()
             } catch (e: IOException) {
-                if (loaded) refreshFailed.trySend(Unit) else failed = true
-                if (loaded && hasMore) moreFailed = true
+                when {
+                    !loaded -> failed = true
+                    refreshing -> {
+                        refreshFailed.trySend(Unit)
+                        if (hasMore) moreFailed = true
+                    }
+                }
             } finally {
                 loading = false
+                refreshing = false
             }
         }
     }
 
     fun more() {
-        if (loading || !hasMore || more?.isActive == true) return
+        if (refreshing || !hasMore || more?.isActive == true) return
         moreFailed = false
         more = scope.launch {
             try {
-                val page = hn.stories(ids.drop(next).take(PAGE))
-                next += PAGE
-                val known = stories.mapTo(HashSet()) { it.id }
-                stories = stories + page.filter { it.id !in known }
-                hasMore = next < ids.size
+                val page = ids.filter { it !in asked }.take(PAGE)
+                val got = hn.stories(page)
+                asked += page
+                stories = ranked(got + stories)
+                hasMore = ids.any { it !in asked }
+                remember()
             } catch (e: IOException) {
                 moreFailed = true
             }
         }
     }
 
-    private companion object { const val PAGE = 30 }
+    private fun ranked(all: List<Story>): List<Story> {
+        val place = ids.withIndex().associate { it.value to it.index }
+        return all.filter { it.id in place }.distinctBy { it.id }.sortedBy { place.getValue(it.id) }
+    }
+
+    private fun remember() {
+        val now = KeptFeed(ids, stories)
+        scope.launch { cache.put(name) { Pack.feed(now) } }
+    }
+
+    private companion object {
+        const val PAGE = 30
+        const val QUIET = 150
+    }
 }
 
-class TalkState(private val id: Long, known: Story?, private val hn: Hn, private val scope: CoroutineScope, private val refreshFailed: Channel<Unit>) {
+class TalkState(
+    private val id: Long,
+    known: Story?,
+    private val hn: Hn,
+    private val scope: CoroutineScope,
+    private val refreshFailed: Channel<Unit>,
+    private val cache: Cache,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
     var story by mutableStateOf(known); private set
     var talk by mutableStateOf<Talk?>(null); private set
+    var looking by mutableStateOf(true); private set
     var loading by mutableStateOf(false); private set
+    var refreshing by mutableStateOf(false); private set
     var failed by mutableStateOf(false); private set
     var folded by mutableStateOf(emptySet<Long>())
+    private var starting = false
     private var at = 0L
 
-    fun start() { if (talk == null || System.currentTimeMillis() - at > 10 * 60_000) refresh(quiet = true) }
+    fun start() {
+        if (starting) return
+        starting = true
+        scope.launch {
+            if (talk == null) {
+                val kept = cache.get("talk-$id", Pack::talk)
+                if (talk == null && kept != null) {
+                    talk = kept.value
+                    story = story ?: kept.value.story
+                    at = kept.at
+                }
+                looking = false
+            }
+            starting = false
+            if (talk == null || clock() - at > FRESH) refresh(quiet = true)
+        }
+    }
 
     fun refresh(quiet: Boolean = false) {
+        if (!quiet) refreshing = true
         if (loading) return
         loading = true
         failed = false
@@ -195,28 +292,46 @@ class TalkState(private val id: Long, known: Story?, private val hn: Hn, private
                 val t = hn.talk(id, story?.comments ?: 0)
                 talk = t
                 story = story?.takeIf { t.story.title.isEmpty() && !t.single } ?: t.story
-                at = System.currentTimeMillis()
+                at = clock()
+                scope.launch { cache.put("talk-$id") { Pack.talk(t) } }
             } catch (e: IOException) {
-                if (talk == null) failed = true else if (!quiet) refreshFailed.trySend(Unit)
+                if (talk == null) failed = true else if (refreshing) refreshFailed.trySend(Unit)
             } finally {
                 loading = false
+                refreshing = false
             }
         }
     }
 }
 
-class SearchState(private val hn: Hn, private val scope: CoroutineScope, private val clock: () -> Long = System::currentTimeMillis) {
+class SearchState(private val hn: Hn, private val scope: CoroutineScope, private val cache: Cache, private val clock: () -> Long = System::currentTimeMillis) {
     var words by mutableStateOf(""); private set
     var found by mutableStateOf<List<Story>?>(null); private set
     var foundFor by mutableStateOf(""); private set
+    var looking by mutableStateOf(true); private set
     var loading by mutableStateOf(false); private set
     var failed by mutableStateOf(false); private set
     private var job: Job? = null
     private var at = 0L
 
     fun start() {
+        if (loading) return
+        if (found == null && words.isBlank() && looking) {
+            loading = true
+            job = scope.launch {
+                val kept = cache.get(NAME, Pack::stories)
+                if (kept != null && clock() - kept.at < Cache.DAY) {
+                    found = kept.value
+                    at = kept.at
+                }
+                looking = false
+                loading = false
+                start()
+            }
+            return
+        }
         val old = words.isBlank() && clock() - at > 30 * 60_000
-        if (!loading && (found == null || failed || old)) ask(0)
+        if (found == null || failed || old) ask(0)
     }
     fun type(value: String) {
         val same = value.trim() == words.trim()
@@ -227,6 +342,7 @@ class SearchState(private val hn: Hn, private val scope: CoroutineScope, private
 
     private fun ask(pause: Long) {
         job?.cancel()
+        looking = false
         loading = true
         failed = false
         job = scope.launch {
@@ -237,10 +353,13 @@ class SearchState(private val hn: Hn, private val scope: CoroutineScope, private
                 found = stories
                 foundFor = q
                 at = clock()
+                if (q.isEmpty()) scope.launch { cache.put(NAME) { Pack.stories(stories) } }
             } catch (e: IOException) {
-                failed = true
+                failed = q.isNotEmpty() || found == null || foundFor.isNotEmpty() || clock() - at > Cache.DAY
             }
             loading = false
         }
     }
+
+    private companion object { const val NAME = "discussed" }
 }

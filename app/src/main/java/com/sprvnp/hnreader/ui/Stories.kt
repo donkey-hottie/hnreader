@@ -178,11 +178,12 @@ private fun FeedsPage(store: Store, nav: Nav, toTop: Int, onTheme: () -> Unit) {
     val state = store.feed(feed)
     val states = rememberSaveableStateHolder()
     val scope = rememberCoroutineScope()
-    LaunchedEffect(feed) { state.start() }
+    LaunchedEffect(feed, store.visits) { state.start() }
     states.SaveableStateProvider(feed) {
         val list = rememberLazyListState()
         ToTop(list, toTop)
-        var shown by rememberSaveable { mutableIntStateOf(state.version) }
+        val waiting = rememberLazyListState()
+        var shown by remember { mutableIntStateOf(state.version) }
         LaunchedEffect(state.version) { if (state.version != shown) { shown = state.version; list.scrollToItem(0) } }
         Column(Modifier.fillMaxSize()) {
             Header(stringResource(feed.title), list, onTheme) {
@@ -192,15 +193,15 @@ private fun FeedsPage(store: Store, nav: Nav, toTop: Int, onTheme: () -> Unit) {
                 if (it == feed) scope.launch { list.animateScrollToItem(0) } else feed = it
             }
             val pull = rememberPullToRefreshState()
-            val refreshing = state.loading && state.loaded
+            val refreshing = state.refreshing && state.loaded
             PullToRefreshBox(
-                refreshing, state::refresh, Modifier.fillMaxSize().clipToBounds(), pull,
+                refreshing, { state.refresh() }, Modifier.fillMaxSize().clipToBounds(), pull,
                 indicator = { PullToRefreshDefaults.LoadingIndicator(pull, refreshing, Modifier.align(Alignment.TopCenter)) },
             ) {
-                StoryList(state.stories, store, nav, list) {
+                StoryList(state.stories, store, nav, if (state.loaded) list else waiting) {
                     when {
-                        state.failed -> item("failed") { Nothing(AppIcons.Offline, stringResource(R.string.stories_failed), stringResource(R.string.failed_about), again = state::refresh) }
-                        !state.loaded -> item("loading") { Loading() }
+                        state.failed -> item("failed") { Nothing(AppIcons.Offline, stringResource(R.string.stories_failed), stringResource(R.string.failed_about), again = { state.refresh() }) }
+                        !state.loaded -> if (!state.looking) item("loading") { Loading() }
                         state.stories.isEmpty() && !state.hasMore -> item("none") { Nothing(AppIcons.Chat, stringResource(R.string.none_here), stringResource(R.string.none_here_about)) }
                         state.hasMore -> item("more") {
                             LaunchedEffect(state.stories.size, state.version) { state.more() }
@@ -258,7 +259,7 @@ private fun SearchPage(store: Store, nav: Nav, toTop: Int, onTheme: () -> Unit) 
         }) {
             when {
                 state.failed -> item("failed") { Nothing(AppIcons.Offline, stringResource(R.string.search_failed), stringResource(R.string.failed_about), again = state::again) }
-                found == null -> item("loading") { Loading() }
+                found == null -> if (!state.looking) item("loading") { Loading() }
                 found.isEmpty() -> item("none") { Nothing(AppIcons.Search, stringResource(R.string.none_found), stringResource(R.string.none_found_about)) }
             }
         }
@@ -283,6 +284,7 @@ private fun Modifier.sides() = windowInsetsPadding(WindowInsets.safeDrawing.only
 @Composable
 private fun StoryList(stories: List<Story>, store: Store, nav: Nav, list: LazyListState, top: LazyListScope.() -> Unit = {}, end: LazyListScope.() -> Unit) {
     val now = System.currentTimeMillis() / 1000
+    remember(stories) { if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0) }
     LazyColumn(
         Modifier.fillMaxSize().sides(), list,
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(3.dp),

@@ -3,17 +3,28 @@ package com.sprvnp.hnreader
 import android.app.Application
 import android.graphics.Color
 import android.os.Bundle
+import android.view.View
+import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
+import com.sprvnp.hnreader.data.Feed
+import com.sprvnp.hnreader.data.FeedState
 import com.sprvnp.hnreader.data.Store
 import com.sprvnp.hnreader.ui.ReaderApp
 import com.sprvnp.hnreader.ui.isDark
 
 class App : Application() {
-    val store by lazy { Store(this) }
+    lateinit var store: Store
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        store = Store(this)
+        store.feed(Feed.TOP).start()
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -29,6 +40,18 @@ class MainActivity : ComponentActivity() {
             }
             ReaderApp(store)
         }
+        holdUntilReady(store.feed(Feed.TOP))
+    }
+
+    private fun holdUntilReady(feed: FeedState) {
+        val content = findViewById<View>(android.R.id.content)
+        content.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (feed.looking) return false
+                content.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        })
     }
 
     override fun onStart() {

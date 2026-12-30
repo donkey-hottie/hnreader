@@ -168,21 +168,21 @@ class ReaderTest {
 
     @Test fun aDeletedStoryKeepsItsNameAndCanBeUnsaved() = runBlocking {
         val known = Story(1, "Known", "https://a.com", "u", 5, 3, 2)
-        val s = TalkState(1, known, hn("/item/1.json" to """{"id":1,"type":"story","deleted":true,"time":5}"""), this, told)
+        val s = TalkState(1, known, hn("/item/1.json" to """{"id":1,"type":"story","deleted":true,"time":5}"""), this, told, cache())
         s.start(); until { s.talk != null }
         assertEquals(known, s.story); assertFalse(s.talk!!.single)
     }
 
     @Test fun aFailedThreadIsTriedAgainWhenReopened() = runBlocking {
         var up = false
-        val s = TalkState(1, null, Hn { if (up) story(0).second else throw IOException() }, this, told)
+        val s = TalkState(1, null, Hn { if (up) story(0).second else throw IOException() }, this, told, cache())
         s.start(); until { s.failed }
         up = true; s.start(); until { s.talk != null }; assertFalse(s.failed)
     }
 
     @Test fun aFailedListIsTriedAgainWhenReopened() = runBlocking {
         var up = false
-        val s = FeedState(Feed.TOP, Hn { if (!up) throw IOException() else if ("top" in it) "[1]" else story(0).second }, this, told)
+        val s = FeedState(Feed.TOP, Hn { if (!up) throw IOException() else if ("top" in it) "[1]" else story(0).second }, this, told, cache())
         s.start(); until { s.failed }
         up = true; s.start(); until { s.loaded }; assertEquals(1, s.stories.size)
     }
@@ -192,7 +192,7 @@ class ReaderTest {
         val s = FeedState(Feed.TOP, Hn { url ->
             if ("topstories" in url) { if (lists++ > 0) throw IOException(); (1L..60L).toList().toString() }
             else { val id = url.substringAfter("/item/").substringBefore('.').toLong(); if (id > 30) stuck.await(); """{"id":$id,"type":"story","title":"T$id"}""" }
-        }, this, told)
+        }, this, told, cache())
         s.start(); until { s.loaded }; s.more(); kotlinx.coroutines.delay(20)
         s.refresh(); until { !s.loading }
         assertTrue(s.moreFailed); assertEquals(30, s.stories.size)
@@ -201,10 +201,85 @@ class ReaderTest {
 
     @Test fun theMostDiscussedAreRenewed() = runBlocking {
         var time = 100_000_000L; var asked = 0
-        val s = SearchState(Hn { asked++; """{"hits":[]}""" }, this) { time }
+        val s = SearchState(Hn { asked++; """{"hits":[]}""" }, this, cache()) { time }
         s.start(); until { s.found != null && !s.loading }; s.start(); kotlinx.coroutines.delay(20); assertEquals(1, asked)
         time += 31 * 60_000; s.start(); until { asked == 2 && !s.loading }
         s.type("x"); until { asked == 3 && !s.loading }; time += 31 * 60_000; s.start(); kotlinx.coroutines.delay(20); assertEquals(3, asked)
+    }
+
+    private val dir = java.nio.file.Files.createTempDirectory("cache").toFile()
+    private fun cache(limit: Long = 100_000_000, clock: () -> Long = System::currentTimeMillis) = Cache(java.io.File(dir, "posts"), limit, clock = clock)
+    private val files get() = java.io.File(dir, "posts").listFiles().orEmpty()
+    private fun page(n: Int) = org.json.JSONObject().put("x", java.util.Random(n.toLong()).let { r -> (1..9000).map { 'a' + r.nextInt(26) }.joinToString("") })
+
+    @org.junit.After fun clean() { dir.deleteRecursively() }
+
+    @Test fun aThreadComesBackFromTheCacheAsItWas() = runBlocking {
+        val blocks = listOf(Block.Text("a \"b\" é 😀", listOf(Mark(0, 1, "https://a.com/?x=1&y"), Mark(2, 3, null)), true), Block.Code("x {\n  y\n}"))
+        val t = Talk(Story(1, "T", "https://a.com", "op", 5, 9, 2), blocks, listOf(Comment(2, "a", 6, blocks, listOf(Comment(3, "", 7, emptyList(), listOf(c(4)))))), single = false)
+        val c = cache(); c.put("t") { Pack.talk(t) }
+        val back = c.get("t", Pack::talk)!!.value
+        assertEquals(t.story, back.story); assertEquals(t.text, back.text); assertEquals(all(t.roots), all(back.roots)); assertFalse(back.single)
+        assertEquals(blocks, back.roots[0].blocks); assertEquals("a", back.roots[0].by); assertEquals(7L, back.roots[0].kids[0].time)
+    }
+
+    @Test fun theCacheNeverGrowsPastItsLimit() = runBlocking {
+        var time = 1_000_000_000_000L; val limit = 60_000L; val c = cache(limit) { time }
+        for (n in 1..40) { time += 1000; c.put("p$n") { page(n) }; assertTrue(files.sumOf { (it.length() + 4095) / 4096 * 4096 } <= limit) }
+        assertTrue(files.size > 2); assertNotNull(c.get("p40") { it }); assertNull(c.get("p1") { it })
+        val before = files.size; time += 1000; c.put("p40") { page(41) }; assertEquals(before, files.size)
+        cache(100) { time }.put("big") { page(1) }; assertFalse(files.any { it.name == "big" })
+    }
+
+    @Test fun nothingIsKeptPastThirtyDays() = runBlocking {
+        var time = 1_000_000_000_000L; val c = cache { time }
+        c.put("old") { page(1) }; time += 29 * Cache.DAY; assertNotNull(c.get("old") { it }); c.put("new") { page(2) }
+        time += Cache.DAY + 1; c.tidy(); assertEquals(listOf("new"), files.map { it.name })
+        time += 30 * Cache.DAY; assertNull(c.get("new") { it }); assertEquals(0, files.size)
+    }
+
+    @Test fun aDamagedFileIsDropped() = runBlocking {
+        val c = cache(); c.put("a") { page(1) }; files.single().let { it.writeBytes(it.readBytes().take(50).toByteArray()) }
+        assertNull(c.get("a") { it }); assertEquals(0, files.size)
+        c.put("b") { page(1) }; assertNull(c.get("b", Pack::talk)); assertEquals(0, files.size)
+    }
+
+    private fun site(first: LongRange, points: Int = 1) = Hn { url ->
+        if ("stories.json" in url) first.toList().toString()
+        else url.substringAfter("/item/").substringBefore('.').let { """{"id":$it,"type":"story","title":"T$it","score":$points}""" }
+    }
+
+    @Test fun storiesShowFromTheCacheAndAreFetchedOnlyWhenOld() = runBlocking {
+        var time = System.currentTimeMillis(); val c = cache { time }
+        FeedState(Feed.TOP, site(1L..60L), this, told, c) { time }.run { start(); until { loaded && files.isNotEmpty() } }
+        var asked = 0; val down = Hn { asked++; throw IOException() }
+        val s = FeedState(Feed.TOP, down, this, told, c) { time }
+        s.start(); until { s.loaded }; kotlinx.coroutines.delay(20)
+        assertEquals((1L..30L).toList(), s.stories.map { it.id }); assertEquals(0, asked); assertTrue(s.hasMore)
+        time += 11 * 60_000
+        val later = FeedState(Feed.TOP, down, this, told, c) { time }
+        later.start(); until { asked > 0 && !later.loading }
+        assertEquals(30, later.stories.size); assertFalse(later.failed); assertFalse(later.moreFailed); assertTrue(told.tryReceive().isFailure)
+    }
+
+    @Test fun aQuietRefreshKeepsWhatWasScrolledTo() = runBlocking {
+        var time = System.currentTimeMillis(); val c = cache { time }
+        FeedState(Feed.TOP, site(11L..100L), this, told, c) { time }.run { start(); until { loaded }; more(); until { stories.size == 60 }; until { files.isNotEmpty() } }
+        kotlinx.coroutines.delay(50); time += 11 * 60_000
+        val s = FeedState(Feed.TOP, site(6L..100L, points = 7), this, told, c) { time }
+        s.start(); until { s.loaded }; assertEquals(0, s.version); until { s.stories.first().id == 6L }
+        assertEquals((6L..70L).toList(), s.stories.map { it.id }); assertTrue(s.stories.all { it.points == 7 }); assertEquals(0, s.version)
+        s.more(); until { s.stories.size == 95 }; assertFalse(s.hasMore)
+        s.refresh(); assertTrue(s.refreshing); until { !s.loading }; assertEquals(30, s.stories.size); assertEquals(1, s.version); assertTrue(s.hasMore)
+    }
+
+    @Test fun commentsShowFromTheCacheWithoutInternet() = runBlocking {
+        var time = System.currentTimeMillis(); val c = cache { time }
+        TalkState(1, null, hn(story(1, 2), item(2)), this, told, c) { time }.run { start(); until { talk != null && files.isNotEmpty() } }
+        time += 5 * Cache.DAY
+        val s = TalkState(1, null, Hn { throw IOException() }, this, told, c) { time }
+        s.start(); until { s.talk != null }; until { !s.loading }
+        assertEquals("T", s.story!!.title); assertEquals(listOf(2L), s.talk!!.roots.map { it.id }); assertFalse(s.failed); assertTrue(told.tryReceive().isFailure)
     }
 
     @Test fun ages() = assertEquals(listOf("1m", "59m", "1h", "23h", "1d", "364d", "1y"),
