@@ -49,9 +49,6 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -68,7 +65,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
@@ -186,13 +182,9 @@ fun TalkScreen(screen: Screen, store: Store, nav: Nav) {
     }
     Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = PAGE_WIDTH).fillMaxSize()) {
-            TalkBar(title, list, story, screen.reply, store, nav, ready)
-            val pull = rememberPullToRefreshState()
-            val refreshing = source.refreshing && ready
-            PullToRefreshBox(
-                refreshing, { source.refresh() }, Modifier.fillMaxSize().clipToBounds(), pull,
-                indicator = { PullToRefreshDefaults.LoadingIndicator(pull, refreshing, Modifier.align(Alignment.TopCenter)) },
-            ) {
+            val pull = remember { Pull() }
+            TalkBar(title, list, story, screen.reply, store, nav, ready) { RefreshButton(pull, source.refreshing) { source.refresh() } }
+            RefreshBox(pull, source.refreshing, { source.refresh() }) {
                 val sides = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
                 val foot = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 val now = System.currentTimeMillis() / 1000
@@ -230,7 +222,7 @@ fun TalkScreen(screen: Screen, store: Store, nav: Nav) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun TalkBar(title: String, list: LazyListState, story: Story?, reply: Long, store: Store, nav: Nav, ready: Boolean) {
+private fun TalkBar(title: String, list: LazyListState, story: Story?, reply: Long, store: Store, nav: Nav, ready: Boolean, refresh: @Composable () -> Unit) {
     val context = LocalContext.current
     val past by remember { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 160 } }
     val shown by animateFloatAsState(if (past && ready) 1f else 0f, MaterialTheme.motionScheme.fastEffectsSpec(), label = "title")
@@ -238,6 +230,7 @@ private fun TalkBar(title: String, list: LazyListState, story: Story?, reply: Lo
         Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             BarButton(AppIcons.Back, stringResource(R.string.back), colors = IconButtonDefaults.iconButtonColors(containerColor = LocalPaint.current.field)) { nav.back() }
             Text(title, Modifier.weight(1f).padding(horizontal = 12.dp).graphicsLayer { alpha = shown }, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            refresh()
             if (story != null) {
                 BarButton(AppIcons.Share, stringResource(R.string.share)) {
                     val link = "https://news.ycombinator.com/item?id=${if (reply != 0L) reply else story.id}"
@@ -259,6 +252,7 @@ private fun TalkBar(title: String, list: LazyListState, story: Story?, reply: Lo
                 progress = { readSoFar(list) },
                 Modifier.fillMaxWidth().graphicsLayer { alpha = shown }.semantics { contentDescription = "" },
                 trackColor = LocalPaint.current.field,
+                amplitude = { if (list.isScrollInProgress) 1f else 0f },
             )
         }
     }

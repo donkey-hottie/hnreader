@@ -51,9 +51,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.ripple
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
@@ -69,7 +66,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -185,20 +181,21 @@ private fun FeedsPage(store: Store, nav: Nav, toTop: Int, onTheme: () -> Unit) {
         val waiting = rememberLazyListState()
         var shown by remember { mutableIntStateOf(state.version) }
         LaunchedEffect(state.version) { if (state.version != shown) { shown = state.version; list.scrollToItem(0) } }
+        val pull = remember { Pull() }
         Column(Modifier.fillMaxSize()) {
             Header(stringResource(feed.title), list, onTheme) {
-                BarButton(AppIcons.Refresh, stringResource(R.string.refresh)) { state.refresh() }
+                RefreshButton(pull, state.refreshing) { state.refresh() }
             }
             Choice(Feed.entries.map { it to stringResource(it.label) }, feed, Modifier.sides().padding(horizontal = 16.dp).padding(bottom = 10.dp)) {
                 if (it == feed) scope.launch { list.animateScrollToItem(0) } else feed = it
             }
-            val pull = rememberPullToRefreshState()
-            val refreshing = state.refreshing && state.loaded
-            PullToRefreshBox(
-                refreshing, { state.refresh() }, Modifier.fillMaxSize().clipToBounds(), pull,
-                indicator = { PullToRefreshDefaults.LoadingIndicator(pull, refreshing, Modifier.align(Alignment.TopCenter)) },
-            ) {
-                StoryList(state.stories, store, nav, if (state.loaded) list else waiting) {
+            RefreshBox(pull, state.refreshing, { state.refresh() }) {
+                val lead = when (feed) {
+                    Feed.TOP -> stringResource(R.string.first_top)
+                    Feed.BEST -> stringResource(R.string.first_best)
+                    else -> null
+                }
+                StoryList(state.stories, store, nav, if (state.loaded) list else waiting, lead) {
                     when {
                         state.failed -> item("failed") { Nothing(AppIcons.Offline, stringResource(R.string.stories_failed), stringResource(R.string.failed_about), again = { state.refresh() }) }
                         !state.loaded -> if (!state.looking) item("loading") { Loading() }
@@ -282,7 +279,7 @@ private fun SavedPage(store: Store, nav: Nav, toTop: Int, onTheme: () -> Unit) {
 private fun Modifier.sides() = windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
 
 @Composable
-private fun StoryList(stories: List<Story>, store: Store, nav: Nav, list: LazyListState, top: LazyListScope.() -> Unit = {}, end: LazyListScope.() -> Unit) {
+private fun StoryList(stories: List<Story>, store: Store, nav: Nav, list: LazyListState, lead: String? = null, top: LazyListScope.() -> Unit = {}, end: LazyListScope.() -> Unit) {
     val now = System.currentTimeMillis() / 1000
     remember(stories) { if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0) }
     LazyColumn(
@@ -290,10 +287,47 @@ private fun StoryList(stories: List<Story>, store: Store, nav: Nav, list: LazyLi
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         top()
-        itemsIndexed(stories, key = { _, s -> s.id }) { i, s ->
-            StoryRow(s, now, read = s.id in store.read, first = i == 0, last = i == stories.lastIndex, Modifier.animateItem()) { nav.open(s) }
+        itemsIndexed(stories, key = { _, s -> s.id }, contentType = { i, _ -> lead != null && i == 0 }) { i, s ->
+            if (lead != null && i == 0) TopCard(s, lead, now, read = s.id in store.read, Modifier.animateItem().padding(bottom = 6.dp)) { nav.open(s) }
+            else StoryRow(s, now, read = s.id in store.read, first = i == if (lead != null) 1 else 0, last = i == stories.lastIndex, Modifier.animateItem()) { nav.open(s) }
         }
         end()
+    }
+}
+
+@Composable
+private fun TopCard(story: Story, label: String, now: Long, read: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val touch = remember { MutableInteractionSource() }
+    val pressed by touch.collectIsPressedAsState()
+    val corner by animateDpAsState(if (pressed) 18.dp else 32.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = "corner")
+    val c = MaterialTheme.colorScheme
+    Column(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(corner.coerceAtLeast(0.dp))).background(c.primary).clickable(touch, ripple(), onClick = onClick)
+            .heightIn(min = 208.dp).padding(start = 19.dp, end = 19.dp, top = 17.dp, bottom = 15.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            story.title, Modifier.padding(bottom = 14.dp).graphicsLayer { alpha = if (read) 0.7f else 1f },
+            color = c.onPrimary, style = MaterialTheme.typography.headlineSmall.copy(lineHeight = 25.sp),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Points(story.points, pressed, c.onPrimary, c.primary)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(label, color = c.onPrimary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                Text(
+                    listOf(story.site, age(story.time, now)).filter { it.isNotEmpty() }.joinToString(" · "),
+                    color = c.onPrimary, style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            val comments = pluralStringResource(R.plurals.comments, story.comments, story.comments)
+            Row(
+                Modifier.clearAndSetSemantics { contentDescription = comments }.background(c.onPrimary.copy(alpha = 0.14f), CircleShape).heightIn(min = 42.dp).padding(horizontal = 14.dp),
+                Arrangement.spacedBy(7.dp), Alignment.CenterVertically,
+            ) {
+                Icon(AppIcons.Chat, null, Modifier.size(18.dp), tint = c.onPrimary)
+                Text("${story.comments}", color = c.onPrimary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+        }
     }
 }
 
@@ -329,7 +363,7 @@ private fun StoryRow(story: Story, now: Long, read: Boolean, first: Boolean, las
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Points(points: Int, pressed: Boolean) {
+private fun Points(points: Int, pressed: Boolean, only: Color? = null, onOnly: Color = Color.Unspecified) {
     val c = MaterialTheme.colorScheme
     val field = LocalPaint.current.field
     val (shape, fill, ink) = when {
@@ -342,8 +376,8 @@ private fun Points(points: Int, pressed: Boolean) {
     val turn by animateFloatAsState(if (pressed) 45f else 0f, MaterialTheme.motionScheme.slowSpatialSpec(), label = "turn")
     val label = pluralStringResource(R.plurals.points, points, points)
     Box(Modifier.size(58.dp).clearAndSetSemantics { contentDescription = label }, Alignment.Center) {
-        Box(Modifier.matchParentSize().graphicsLayer { rotationZ = turn }.background(fill, shape.toShape()))
-        Text("$points", color = ink, style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp), maxLines = 1, softWrap = false)
+        Box(Modifier.matchParentSize().graphicsLayer { rotationZ = turn }.background(only ?: fill, shape.toShape()))
+        Text("$points", color = if (only != null) onOnly else ink, style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp), maxLines = 1, softWrap = false)
     }
 }
 

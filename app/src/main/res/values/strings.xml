@@ -25,6 +25,9 @@
 
     <string name="back">Back</string>
     <string name="refresh">Refresh</string>
+    <string name="refreshing">Refreshing</string>
+    <string name="first_top">#1 on Hacker News</string>
+    <string name="first_best">#1 in Best stories</string>
     <string name="share">Share</string>
     <string name="save">Save</string>
     <string name="unsave">Remove from saved</string>
